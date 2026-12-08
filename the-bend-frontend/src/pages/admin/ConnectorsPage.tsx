@@ -180,7 +180,9 @@ export default function ConnectorsPage() {
         ...r,
         [connector.id]: {
           count: data?.count ?? data?.events?.length ?? 0,
-          sample: data?.sample ?? data?.events?.slice(0, 3).map((e: { title?: string }) => e?.title ?? '') ?? [],
+          sample: (data?.sample ?? data?.events ?? []).slice(0, 3).map(
+            (event) => typeof event === 'string' ? event : event.title,
+          ),
         },
       }));
     } catch {
