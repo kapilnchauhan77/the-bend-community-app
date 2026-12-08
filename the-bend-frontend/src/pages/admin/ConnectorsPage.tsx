@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { AdminLayout } from '@/components/layout/AdminLayout';
+import { parseServerDate } from '@/lib/utils';
 import { eventApi } from '@/services/eventApi';
 import type { EventConnector, EventCategory, ConnectorType } from '@/types';
 import { Card, CardContent } from '@/components/ui/card';
@@ -373,7 +374,7 @@ export default function ConnectorsPage() {
                       {connector.last_synced_at ? (
                         <p>
                           Last synced{' '}
-                          {formatDistanceToNow(new Date(connector.last_synced_at))}
+                          {formatDistanceToNow(parseServerDate(connector.last_synced_at))}
                           {connector.last_sync_count != null && (
                             <> &mdash; {connector.last_sync_count} events</>
                           )}
