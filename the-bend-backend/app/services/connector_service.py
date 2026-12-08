@@ -7,9 +7,11 @@ from uuid import UUID, uuid4
 
 import httpx
 from dateutil import parser as dateutil_parser
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.enums import ConnectorType
+from app.models.enums import ConnectorType, EventStatus
+from app.models.event import Event, EventConnector
 from app.repositories.event_repo import ConnectorRepository, EventRepository
 from app.services.event_image_cache import EventImageCache, is_cacheable_event_image
 
@@ -25,6 +27,23 @@ _FEED_HEADERS = {
     ),
     "Accept": "text/calendar,application/rss+xml,text/html;q=0.9,*/*;q=0.8",
 }
+
+_COUNTY_MEETINGS_URL = "https://mytown.theboringparts.com/city/westmorelandcova/calendar.ics"
+_COUNTY_BODIES = ("Board of Supervisors", "Planning Commission", "Electoral Board")
+
+
+def _county_meeting_key(title, start):
+    # MyTown names the board. CivicPlus adds labels such as "Regular Meeting"
+    # and "Special Meeting - Offsite Retreat" for the same sitting.
+    for body in _COUNTY_BODIES:
+        if title == f"{body} — Westmoreland County" or re.fullmatch(
+            re.escape(body) + r" (?:Monthly|Regular|Special|Work Session) Meeting(?: - .*Retreat)?",
+            title,
+            re.IGNORECASE,
+        ):
+            return body, start
+    return None
+
 
 _DCR_HOSTS = {"dcr.virginia.gov", "www.dcr.virginia.gov"}
 _DCR_RESULTS_COUNT_RE = re.compile(
@@ -606,9 +625,12 @@ class ConnectorService:
 
         try:
             events = await self._parse_source(connector)
+            pending_events = events
+            if getattr(connector, "url", None) == _COUNTY_MEETINGS_URL and events:
+                pending_events = await self._reconcile_county_meetings(connector, events)
             saved = 0
             images_updated = 0
-            for event_data in events:
+            for event_data in pending_events:
                 # Dedup by source_url + connector_id
                 if event_data.get("source_url"):
                     existing = await self.event_repo.find_by_source_url(
@@ -685,6 +707,35 @@ class ConnectorService:
                 "last_sync_error": str(e)[:500],
             })
             raise
+
+    async def _reconcile_county_meetings(self, connector, events):
+        # Serialize manual and scheduled imports before checking existing rows.
+        await self.db.execute(select(EventConnector.id).where(
+            EventConnector.id == connector.id
+        ).with_for_update())
+        result = await self.db.scalars(
+            select(Event).where(
+                Event.connector_id == connector.id,
+                Event.tenant_id == connector.tenant_id,
+                Event.start_date.in_({item["start_date"] for item in events}),
+            ).order_by(Event.is_featured.desc(), Event.created_at, Event.id)
+        )
+        meetings = {
+            _county_meeting_key(item["title"], item["start_date"])
+            for item in events
+        }
+        seen = set()
+        for row in result:
+            key = _county_meeting_key(row.title, row.start_date)
+            if key is None or key not in meetings or row.status != EventStatus.ACTIVE:
+                continue
+            if key in seen:
+                row.status = EventStatus.CANCELLED
+            seen.add(key)
+        return [
+            item for item in events
+            if _county_meeting_key(item["title"], item["start_date"]) not in seen
+        ]
 
     async def test_connector(self, connector_type: str, url: str, config: dict | None = None) -> dict:
         """Test parse a source without saving. Returns count and sample."""
@@ -818,6 +869,16 @@ class ConnectorService:
                 event_data["image_url"] = image_url
             events.append(event_data)
 
+        if url == _COUNTY_MEETINGS_URL:
+            unique = {}
+            for event in events:
+                key = _county_meeting_key(event["title"], event["start_date"])
+                # For other bodies, retain the publisher's per-event identity.
+                key = key or event["source_url"]
+                if key is None:
+                    key = len(unique)
+                unique.setdefault(key, event)
+            return list(unique.values())
         return events
 
     async def _parse_rss(self, url: str) -> list[dict]:
