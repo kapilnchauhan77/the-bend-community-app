@@ -1,5 +1,11 @@
 import api from './api';
 
+interface ConnectorTestResponse {
+  count?: number;
+  sample?: (string | { title: string })[];
+  events?: { title: string }[];
+}
+
 export const eventApi = {
   // Public
   list: (params?: Record<string, string>) =>
@@ -62,7 +68,7 @@ export const eventApi = {
   syncConnector: (id: string) =>
     api.post(`/admin/connectors/${id}/sync`),
   testConnector: (id: string) =>
-    api.post(`/admin/connectors/${id}/test`),
+    api.post<ConnectorTestResponse>(`/admin/connectors/${id}/test`),
   syncAll: () =>
     api.post('/admin/connectors/sync-all'),
 };
