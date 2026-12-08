@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime, timedelta
 from ipaddress import ip_address
@@ -367,6 +368,29 @@ def _ical_image_url(component, feed_url: str) -> str | None:
 def _looks_like_results_summary(title: str) -> bool:
     normalized = _normalize_text(title).lower()
     return "events found" in normalized and "between" in normalized
+
+
+def _parse_westmoreland_park_finder(soup):
+    events = {}
+    for script in soup.select('script[type="application/ld+json"]'):
+        item = json.loads(script.get_text())
+        if not isinstance(item, dict) or item.get("@type") != "Event":
+            continue
+        link = item["url"]
+        parsed = urlparse(link)
+        if parsed.scheme != "https" or parsed.hostname not in _DCR_HOSTS:
+            raise ValueError("Park Finder event is missing its Virginia State Parks link.")
+        start = datetime.fromisoformat(item["startDate"])
+        events[link] = {
+            "title": item["name"][:255],
+            "start_date": start.replace(tzinfo=None),
+            "location": item["location"]["name"],
+            "source_url": link,
+            "status": "active",
+        }
+    if not events:
+        raise ValueError("Park Finder has no structured Westmoreland events to import.")
+    return list(events.values())
 
 
 def _is_dcr_events_url(url: str) -> bool:
@@ -985,6 +1009,8 @@ class ConnectorService:
 
         soup = BeautifulSoup(resp.text, "lxml")
         events = []
+        if url.rstrip("/") == "https://park-finder.com/park/va/westmoreland":
+            return _parse_westmoreland_park_finder(soup)
         event_containers = []
 
         # Find all title elements as event anchors
